@@ -78,25 +78,32 @@ int main(int argc,char * argv[]){
 
 
     pid_t children[3];
-    pid_t current_child;
+
     for(int i = 0; i < 3; i++){
-        current_child = fork();
+        pid_t pid = fork();
 
         //check if child was made successfully 
-        if(current_child < 0){
+        if(pid < 0){
             die("fork");
         }
 
-        if(current_child == 0){
+        if(pid == 0){
             switch(i){
                 case 0:
-
+                    run_enc1(edges);
+                    _exit(0);
                 case 1:
-
+                    run_chan(edges,p);
+                    _exit(0);
                 case 2:
+                    run_enc2(edges);
+                    _exit(0);
             }
+            _exit(1);
         }
+        children[i] = pid;
     }
+
 
 
 

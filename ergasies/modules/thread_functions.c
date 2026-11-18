@@ -417,7 +417,7 @@ void *p2_sender(void * argument){
             return NULL;
         }
 
-        printf("P1 Input: ");
+        printf("P2 Input: ");
 
         //read from terminal
         if(fgets(input,sizeof(input),stdin) == NULL){
@@ -524,16 +524,12 @@ void run_enc1(struct edge ** edges){
     pthread_t outgoing;
     pthread_t incoming;
 
-    if( pthread_create(&outgoing,NULL,enc1_outgoing,edges) != 0){
-        die("pthread_create");
-    }
-    if( pthread_create(&incoming,NULL,enc1_incoming,edges) != 0){
-        die("pthread_create");
-    }
+    pthread_create(&outgoing,NULL,enc1_outgoing,edges);
+    pthread_create(&incoming,NULL,enc1_incoming,edges);
 
     //join threads
-    pthread_join(&outgoing,NULL);
-    pthread_join(&incoming,NULL);
+    pthread_join(outgoing,NULL);
+    pthread_join(incoming,NULL);
 
 }
 
@@ -542,16 +538,12 @@ void run_enc2(struct edge ** edges){
     pthread_t incoming;
 
     //create threads!!!
-    if(errno =  pthread_create(&outgoing,NULL,enc2_outgoing,edges) != 0){
-        die("pthread_create");
-    }
-    if(errno = pthread_create(&incoming,NULL,enc2_incoming,edges) != 0){
-        die("pthread_create");
-    }
-
+    pthread_create(&outgoing,NULL,enc2_outgoing,edges);
+    pthread_create(&incoming,NULL,enc2_incoming,edges);
+    //TODO add pthread create checking
     //join threads
-    pthread_join(&outgoing,NULL);
-    pthread_join(&incoming,NULL);
+    pthread_join(outgoing,NULL);
+    pthread_join(incoming,NULL);
 
 
 
@@ -568,21 +560,12 @@ void run_chan(struct edge **edges, double propability){
     };
 
     //*create threads
-    if( errno = pthread_create(&to_enc1,NULL,chan_to_enc1,&context) != 0){
-        die("pthread create");
-    }   
-    if( errno = pthread_create(&to_enc2,NULL,chan_to_enc2,&context) != 0){
-        die("pthread create");
-    }
+    pthread_create(&to_enc1,NULL,chan_to_enc1,&context);
+    pthread_create(&to_enc2,NULL,chan_to_enc2,&context);
 
     //*join threads
-    if ((errno = pthread_join(&to_enc1, NULL)) != 0) {
-        die("pthread_join");
-    }
-
-    if ((errno = pthread_join(&to_enc2, NULL)) != 0) {
-        die("pthread_join");
-    }
+    pthread_join(to_enc1, NULL);
+    pthread_join(to_enc2, NULL);
 }
 
 int initialize_context(struct proc_context* context,struct edge **edges,int process_id,int max_attempts){
@@ -634,52 +617,40 @@ int initialize_context(struct proc_context* context,struct edge **edges,int proc
 void run_p1(struct edge** edges,int n){
 
     struct proc_context context;
-    initialize_context(&context,edges,1,n);
+    if(initialize_context(&context,edges,1,n) == -1){
+        die("initialize_context");
+    }
     
     pthread_t sender;
     pthread_t receiver;
 
     //create threads for procvess 1
-    if( errno = pthread_create(&sender,NULL,p2_sender,&context) != 0){
-        die("pthread");
-    }
-    if( errno = pthread_create(&receiver,NULL,p2_receiver,&context) != 0){
-        die("pthread");
-    }
+    pthread_create(&sender,NULL,p1_sender,&context);
+    pthread_create(&receiver,NULL,p1_receiver,&context);
 
     //join threads 
-    if( errno = pthread_join(&sender,NULL) != 0){
-        die("pthread_join");
-    }
-    if( errno = pthread_join(&receiver,NULL) != 0 ){
-        die("pthread_join");
-    }
+    pthread_join(sender,NULL);
+    pthread_join(receiver,NULL);
     
 }
 
 void run_p2(struct edge** edges,int n){
 
     struct proc_context context;
-    initialize_context(&context,edges,2,n);
+    if(initialize_context(&context,edges,2,n) == -1){
+        die("initlaize_context");
+    }
     
     pthread_t sender;
     pthread_t receiver;
 
     //create threads for procvess 1
-    if( errno = pthread_create(sender,NULL,p1_sender,&context) != 0){
-        die("pthread");
-    }
-    if( errno = pthread_create(receiver,NULL,p1_receiver,&context) != 0){
-        die("pthread");
-    }
+    pthread_create(&sender,NULL,p2_sender,&context);
+    pthread_create(&receiver,NULL,p2_receiver,&context);
 
     //join threads 
-    if( errno = pthread_join(sender,NULL) != 0){
-        die("pthread_join");
-    }
-    if( errno = pthread_join(receiver,NULL) != 0 ){
-        die("pthread_join");
-    }
+    pthread_join(sender,NULL);
+    pthread_join(receiver,NULL);
     
 }
 

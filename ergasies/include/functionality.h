@@ -10,7 +10,7 @@
 
 //*---------BASIC FUNCTIONS-------------//
 //takes a pointer message and fills the function with all the data!
-struct message* create_message(struct message* m,enum message_type type,char * data);
+int create_message(struct message* m,enum message_type type,char * data);
 
 
 //*-___-_-__---_SEND & READ_--_--__---_--//
@@ -23,8 +23,6 @@ int mailbox_read(struct mail* mailbox,struct message* message);
 //*--------------INITIALIZATION FUNCTIONS-------------//
 //initializes mailbox with all the values(memory is allocated and mapped in ./start)
 int initialize_mailbox(struct mail* mail);
-
-int initialize_message_sent_struct(struct message_sent* sent,struct message* message);
 
 int verify_checksum(const struct message *message);
 

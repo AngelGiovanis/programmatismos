@@ -2,10 +2,7 @@
 #include "shm_common.h"
 #include <stdlib.h>
 
-struct message* create_message(struct message* m,enum message_type type,char * data){
-    
-    //! maybe if there is already one message there we should delete it 
-    //!maybe delete it 
+int create_message(struct message* m,enum message_type type,char * data){
 
     //builds the struct message
     m->type = type;
@@ -15,10 +12,10 @@ struct message* create_message(struct message* m,enum message_type type,char * d
         if(strlen(data) >= DATA_SIZE ){
             //if its bigger than we have we take what we can
             fprintf(stderr,"message too long \n");
-            return NULL;
+            return -1;
         }
         else if (strlen(data) == 0){
-            m->length = strlen(data);
+            m->length = 0;
             m->data[0] = '\0';
         }
         else{
@@ -32,7 +29,7 @@ struct message* create_message(struct message* m,enum message_type type,char * d
     //strcpy(m->data,data); doesnt check if the data is bigger than my buffer 
 
     
-    return m;
+    return 0;
 }
 
 int mailbox_send(struct mail* mailbox,struct message* message){
@@ -78,12 +75,6 @@ int initialize_mailbox(struct mail* mail){
     mail->message.type = NO_MESSAGE;
     mail->message.data[0] = '\0';
     return 0;
-}
-
-int initialize_message_sent_struct(struct message_sent* sent,struct message* message){ 
-    sent->message = message;
-    sent->tries = 1;
-    sent->waiting_for_ack = 1;
 }
 
 

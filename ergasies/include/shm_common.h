@@ -34,13 +34,6 @@ enum from_who{
     FROM_P2
 };
 
-struct message_sent{
-    struct message* message;
-    int tries;
-    int waiting_for_ack;
-};
-
-
 struct message {
     enum message_type type ;   
     size_t length;
