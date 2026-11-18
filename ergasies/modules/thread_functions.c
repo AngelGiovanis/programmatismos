@@ -289,7 +289,84 @@ struct edge ** edges = argument;
 }
 
 void *p1_sender(void * argument){
+    struct proc_context *context  = argument;
+    char input[DATA_SIZE];
 
+    while(1){
+        pthread_mutex_lock(&context->state_mutex);
+        int shutting_down = context->shutting_down;
+        pthread_mutex_unlock(&context->state_mutex);
+
+        if(shutting_down == 1){
+            return NULL;
+        }
+
+        printf("P1 Input: ");
+
+        //read from terminal
+        if(fgets(input,sizeof(input),stdin) == NULL){
+            //it failed
+            struct message term;
+            term.type = TERM;
+            term.length = 0;
+            term.data[0] = '\0';
+
+            mailbox_send(context->left,&term);
+            return NULL;
+
+        }
+        
+        input[strcspn(input, "\r\n")] = '\0'; //removes the \n at the end of fgets
+
+        if(strcmp(input,"TERM") == 0){
+            //they sent a term
+
+            struct message term;
+            term.type = TERM;
+            term.length = 0;
+            term.data[0] = '\0';
+
+            mailbox_send(context->left,&term);
+            return NULL;
+        }
+
+        struct message pending;
+        int tries = 0;
+        int receiver_thread_ack = 0;
+
+        if(create_message(&pending,DATA,input) == -1){
+            continue;
+        } 
+
+
+
+        while(tries < context->max_attempts && receiver_thread_ack == 0){
+            pthread_mutex_lock(&context->state_mutex);
+            context->response_type = NO_MESSAGE;
+            pthread_mutex_unlock(&context->state_mutex);
+
+            mailbox_send(context->left,&pending);
+            tries++;
+            
+            sem_wait(&context->response_ready); //we wait to get an answer back from the message we sent 
+            //now we got the response
+
+            pthread_mutex_lock(&context->state_mutex);
+            enum message_type response = context->response_type;
+            shutting_down = context->shutting_down;
+            pthread_mutex_unlock(&context->state_mutex);
+
+            if(shutting_down == 1){
+                break;
+            }
+            if(response == ACK){
+                receiver_thread_ack = 1;
+            }
+
+            //if response is nack then we keep going
+
+        }
+    }
 }
 
 void *p1_receiver(void * argument){
@@ -328,10 +405,118 @@ void *p1_receiver(void * argument){
 }
 
 void *p2_sender(void * argument){
+    struct proc_context *context  = argument;
+    char input[DATA_SIZE];
 
+    while(1){
+        pthread_mutex_lock(&context->state_mutex);
+        int shutting_down = context->shutting_down;
+        pthread_mutex_unlock(&context->state_mutex);
+
+        if(shutting_down == 1){
+            return NULL;
+        }
+
+        printf("P1 Input: ");
+
+        //read from terminal
+        if(fgets(input,sizeof(input),stdin) == NULL){
+            //it failed
+            struct message term;
+            term.type = TERM;
+            term.length = 0;
+            term.data[0] = '\0';
+
+            mailbox_send(context->left,&term);
+            return NULL;
+
+        }
+        
+        input[strcspn(input, "\r\n")] = '\0'; //removes the \n at the end of fgets
+
+        if(strcmp(input,"TERM") == 0){
+            //they sent a term
+
+            struct message term;
+            term.type = TERM;
+            term.length = 0;
+            term.data[0] = '\0';
+
+            mailbox_send(context->left,&term);
+            return NULL;
+        }
+
+        struct message pending;
+        int tries = 0;
+        int receiver_thread_ack = 0;
+
+        if(create_message(&pending,DATA,input) == -1){
+            continue;
+        } 
+
+
+
+        while(tries < context->max_attempts && receiver_thread_ack == 0){
+            pthread_mutex_lock(&context->state_mutex);
+            context->response_type = NO_MESSAGE;
+            pthread_mutex_unlock(&context->state_mutex);
+
+            mailbox_send(context->left,&pending);
+            tries++;
+            
+            sem_wait(&context->response_ready); //we wait to get an answer back from the message we sent 
+            //now we got the response
+
+            pthread_mutex_lock(&context->state_mutex);
+            enum message_type response = context->response_type;
+            shutting_down = context->shutting_down;
+            pthread_mutex_unlock(&context->state_mutex);
+
+            if(shutting_down == 1){
+                break;
+            }
+            if(response == ACK){
+                receiver_thread_ack = 1;
+            }
+
+            //if response is nack then we keep going
+
+        }
+    }
 }
 void *p2_receiver(void * argument){
+    struct proc_context *context  = argument;
 
+    struct message message;
+
+    while(1){
+        if(mailbox_read(context->right,&message) == -1){
+            return NULL;
+        }
+        if(message.type == DATA){
+            printf("Received: %s\n",message.data);
+
+        }
+        else if(message.type == TERM){
+            pthread_mutex_lock(&context->state_mutex);
+            context->shutting_down = 1;
+            pthread_mutex_unlock(&context->state_mutex);
+            
+            sem_post(&context->response_ready); //notify otbher thread that we changed a value
+            break;
+        }
+        else if(message.type == ACK || message.type == NACK){
+            //if it is ack or nack i have to communicate with sender thread
+            pthread_mutex_lock(&context->state_mutex);
+            
+            context->response_type = message.type;
+            pthread_mutex_unlock(&context->state_mutex);
+
+            sem_post(&context->response_ready);
+            continue;
+        }
+    }
+    return NULL;
 }
 
 //we essentially run the threads that are goin to be looping for the enc1  
@@ -339,16 +524,16 @@ void run_enc1(struct edge ** edges){
     pthread_t outgoing;
     pthread_t incoming;
 
-    if(errno =  pthread_create(outgoing,NULL,enc1_outgoing,edges) != 0){
+    if( pthread_create(&outgoing,NULL,enc1_outgoing,edges) != 0){
         die("pthread_create");
     }
-    if(errno = pthread_create(incoming,NULL,enc1_incoming,edges) != 0){
+    if( pthread_create(&incoming,NULL,enc1_incoming,edges) != 0){
         die("pthread_create");
     }
 
     //join threads
-    pthread_join(outgoing,NULL);
-    pthread_join(incoming,NULL);
+    pthread_join(&outgoing,NULL);
+    pthread_join(&incoming,NULL);
 
 }
 
@@ -357,16 +542,17 @@ void run_enc2(struct edge ** edges){
     pthread_t incoming;
 
     //create threads!!!
-    if(errno =  pthread_create(outgoing,NULL,enc2_outgoing,edges) != 0){
+    if(errno =  pthread_create(&outgoing,NULL,enc2_outgoing,edges) != 0){
         die("pthread_create");
     }
-    if(errno = pthread_create(incoming,NULL,enc2_incoming,edges) != 0){
+    if(errno = pthread_create(&incoming,NULL,enc2_incoming,edges) != 0){
         die("pthread_create");
     }
 
     //join threads
-    pthread_join(outgoing,NULL);
-    pthread_join(incoming,NULL);
+    pthread_join(&outgoing,NULL);
+    pthread_join(&incoming,NULL);
+
 
 
 }
@@ -390,11 +576,11 @@ void run_chan(struct edge **edges, double propability){
     }
 
     //*join threads
-    if ((errno = pthread_join(to_enc1, NULL)) != 0) {
+    if ((errno = pthread_join(&to_enc1, NULL)) != 0) {
         die("pthread_join");
     }
 
-    if ((errno = pthread_join(to_enc2, NULL)) != 0) {
+    if ((errno = pthread_join(&to_enc2, NULL)) != 0) {
         die("pthread_join");
     }
 }
@@ -474,7 +660,7 @@ void run_p1(struct edge** edges,int n){
 void run_p2(struct edge** edges,int n){
 
     struct proc_context context;
-    initialize_context(&context,edges,1,n);
+    initialize_context(&context,edges,2,n);
     
     pthread_t sender;
     pthread_t receiver;
