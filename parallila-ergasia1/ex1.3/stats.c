@@ -1,46 +1,47 @@
 /*
  * Άσκηση 1.3: Ανάλυση 4 πινάκων ακεραίων (τιμές 0-9) από ακριβώς 4 νήματα.
- * Το νήμα με αναγνωριστικό my_rank αναλύει τον πίνακα my_rank και γράφει
- * ΜΟΝΟ στο all_stats[my_rank].
+ * Το νήμα my_rank αναλύει τον πίνακα my_rank και γράφει ΜΟΝΟ στο all_stats[my_rank].
  *
- * Το ίδιο αρχείο δίνει δύο εκδόσεις:
- *   χωρίς -DPADDED: η δομή της εκφώνησης (3 x 8 = 24 bytes). Γειτονικά στοιχεία
- *                   του all_stats πέφτουν στην ίδια γραμμή cache -> ψευδοκοινοχρησία
- *                   (false sharing, Κεφ. 2 και 4 των διαφανειών).
- *   με    -DPADDED: η δομή στοιχίζεται στα 64 bytes, άρα κάθε στοιχείο του
- *                   all_stats έχει δική του γραμμή cache.
+ * Από το ίδιο αρχείο φτιάχνονται δύο εκδόσεις (δες το Makefile):
+ *   - χωρίς -DPADDED: η δομή όπως στην εκφώνηση, 3 x 8 = 24 bytes.
+ *     Τα 4 στοιχεία του all_stats πιάνουν 96 συνεχόμενα bytes, άρα γειτονικά
+ *     στοιχεία πέφτουν στην ίδια γραμμή cache (64 bytes): ψευδοκοινοχρησία
+ *     (false sharing, Κεφ. 2 των διαφανειών).
+ *   - με -DPADDED: προσθέτουμε 40 bytes «γέμισμα» (padding), ώστε η δομή να
+ *     έχει 64 bytes και κάθε στοιχείο να πέφτει σε δική του γραμμή cache.
  *
- * Χρήση: ./stats elements_per_array
+ * Χρήση:  ./stats elements_per_array
  */
-#define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
-#include <stdint.h>
 #include <pthread.h>
 #include "../common/timer.h"
-#include "../common/util.h"
 
 #define NUM_THREADS 4
 
+#ifdef PADDED
 typedef struct {
     long long int nr_of_elements_equal_to_zero;
     long long int nr_of_elements_equal_to_one;
     long long int nr_of_elements_greater_than_one;
-}
-#ifdef PADDED
-__attribute__((aligned(64)))
+    char padding[40];                /* 24 + 40 = 64 bytes = μία γραμμή cache */
+} array_stats;
+#else
+typedef struct {
+    long long int nr_of_elements_equal_to_zero;
+    long long int nr_of_elements_equal_to_one;
+    long long int nr_of_elements_greater_than_one;
+} array_stats;
 #endif
-array_stats;
 
-array_stats all_stats[NUM_THREADS];        /* αποτελέσματα παράλληλης εκτέλεσης */
-array_stats serial_stats[NUM_THREADS];     /* αποτελέσματα σειριακής εκτέλεσης  */
+array_stats all_stats[NUM_THREADS];      /* αποτελέσματα της παράλληλης εκτέλεσης */
+array_stats serial_stats[NUM_THREADS];   /* αποτελέσματα της σειριακής εκτέλεσης  */
+int *arrays[NUM_THREADS];                /* οι 4 πίνακες */
+long size;                               /* πόσα στοιχεία έχει κάθε πίνακας */
 
-int *arrays[NUM_THREADS];                  /* οι 4 πίνακες */
-long size;                                 /* στοιχεία ανά πίνακα */
 
-/* Μετράει μηδενικά, άσους και στοιχεία > 1 του a, γράφοντας κατευθείαν στο *s. */
-static void Analyze(const int *a, array_stats *s)
+/* Μετράει τα 0, τα 1 και τα >1 του πίνακα a και τα γράφει κατευθείαν στο *s. */
+void Analyze(int *a, array_stats *s)
 {
     for (long i = 0; i < size; i++) {
         if (a[i] == 0)
@@ -52,14 +53,8 @@ static void Analyze(const int *a, array_stats *s)
     }
 }
 
-/* Σειριακή εκδοχή: ακριβώς η ίδια ανάλυση για τους 4 πίνακες, ο ένας μετά τον άλλο. */
-static void Analyze_serial(void)
-{
-    for (int t = 0; t < NUM_THREADS; t++)
-        Analyze(arrays[t], &serial_stats[t]);
-}
 
-/* Δεν χρειάζεται mutex: κανένα στοιχείο του all_stats δεν το γράφουν δύο νήματα. */
+/* Δεν χρειάζεται mutex: κάθε νήμα γράφει σε διαφορετικό στοιχείο του all_stats. */
 void *Thread_work(void *rank)
 {
     long my_rank = (long) rank;
@@ -67,60 +62,66 @@ void *Thread_work(void *rank)
     return NULL;
 }
 
-static int Same_stats(const array_stats *a, const array_stats *b)
-{
-    return a->nr_of_elements_equal_to_zero    == b->nr_of_elements_equal_to_zero &&
-           a->nr_of_elements_equal_to_one     == b->nr_of_elements_equal_to_one &&
-           a->nr_of_elements_greater_than_one == b->nr_of_elements_greater_than_one;
-}
 
 int main(int argc, char *argv[])
 {
     long thread;
     pthread_t thread_handles[NUM_THREADS];
     double start, finish;
+    double init_time, serial_time, parallel_time;
 
     if (argc != 2) {
         fprintf(stderr, "Usage: %s elements_per_array\n", argv[0]);
         return 1;
     }
-    size = Parse_long(argv[1], 1, 4000000000L, "elements_per_array");
+    size = strtol(argv[1], NULL, 10);
+    if (size < 1) {
+        fprintf(stderr, "Invalid elements_per_array: need >= 1\n");
+        return 1;
+    }
 
-    /* --- δέσμευση και αρχικοποίηση --- */
+    /* ---- Δέσμευση μνήμης και αρχικοποίηση ---- */
     GET_TIME(start);
+    srand(1000);
     for (int t = 0; t < NUM_THREADS; t++) {
-        arrays[t] = Malloc_or_die((size_t)size * sizeof(int));
-        unsigned int seed = 1000u + (unsigned)t;      /* rand_r: η ασφαλής για νήματα εκδοχή */
+        arrays[t] = malloc(size * sizeof(int));
+        if (arrays[t] == NULL) {
+            fprintf(stderr, "Not enough memory\n");
+            return 1;
+        }
         for (long i = 0; i < size; i++)
-            arrays[t][i] = rand_r(&seed) % 10;        /* τιμές 0-9 */
+            arrays[t][i] = rand() % 10;          /* τιμή από 0 έως 9 */
     }
     GET_TIME(finish);
-    double t_init = finish - start;
+    init_time = finish - start;
 
-    /* --- σειριακά --- */
+    /* ---- Σειριακά: η ίδια ανάλυση για τους 4 πίνακες, ο ένας μετά τον άλλο ---- */
     GET_TIME(start);
-    Analyze_serial();
+    for (int t = 0; t < NUM_THREADS; t++)
+        Analyze(arrays[t], &serial_stats[t]);
     GET_TIME(finish);
-    double t_serial = finish - start;
+    serial_time = finish - start;
 
-    /* --- παράλληλα: ακριβώς 4 νήματα, ένα ανά πίνακα (με create και join) --- */
+    /* ---- Παράλληλα: 4 νήματα, ένα για κάθε πίνακα (με create και join) ---- */
     GET_TIME(start);
     for (thread = 0; thread < NUM_THREADS; thread++)
-        Check_rc(pthread_create(&thread_handles[thread], NULL, Thread_work, (void *) thread),
-                 "pthread_create");
+        pthread_create(&thread_handles[thread], NULL, Thread_work, (void *) thread);
     for (thread = 0; thread < NUM_THREADS; thread++)
         pthread_join(thread_handles[thread], NULL);
     GET_TIME(finish);
-    double t_parallel = finish - start;
+    parallel_time = finish - start;
 
-    /* --- επαλήθευση: ίδια αποτελέσματα με τη σειριακή και άθροισμα = size --- */
+    /* ---- Επαλήθευση: ίδια αποτελέσματα με τη σειριακή, και άθροισμα = size ---- */
     int ok = 1;
     for (int t = 0; t < NUM_THREADS; t++) {
-        const array_stats *s = &all_stats[t];
-        if (!Same_stats(s, &serial_stats[t]))
+        array_stats *par = &all_stats[t];
+        array_stats *ser = &serial_stats[t];
+        if (par->nr_of_elements_equal_to_zero    != ser->nr_of_elements_equal_to_zero ||
+            par->nr_of_elements_equal_to_one     != ser->nr_of_elements_equal_to_one ||
+            par->nr_of_elements_greater_than_one != ser->nr_of_elements_greater_than_one)
             ok = 0;
-        if (s->nr_of_elements_equal_to_zero + s->nr_of_elements_equal_to_one +
-            s->nr_of_elements_greater_than_one != size)
+        if (par->nr_of_elements_equal_to_zero + par->nr_of_elements_equal_to_one +
+            par->nr_of_elements_greater_than_one != size)
             ok = 0;
     }
 
@@ -129,22 +130,24 @@ int main(int argc, char *argv[])
 #else
     printf("version: original\n");
 #endif
-    printf("sizeof_array_stats: %zu\n", sizeof(array_stats));
-    /* σε ποιο byte μιας γραμμής 64 bytes ξεκινά ο all_stats (για να φαίνεται ποια
-       στοιχεία του μοιράζονται γραμμή cache) */
-    printf("all_stats_offset_in_64B_line: %u\n", (unsigned)((uintptr_t)all_stats % 64));
+    printf("sizeof_array_stats: %lu\n", sizeof(array_stats));
+    /* σε ποιο byte μιας γραμμής cache (64 bytes) ξεκινά ο πίνακας all_stats */
+    printf("all_stats_offset_in_64B_line: %lu\n", (unsigned long) all_stats % 64);
     printf("elements: %ld\n", size);
-    printf("init_time: %.6f\n", t_init);
-    printf("serial_time: %.6f\n", t_serial);
-    printf("parallel_time: %.6f\n", t_parallel);
+    printf("init_time: %.6f\n", init_time);
+    printf("serial_time: %.6f\n", serial_time);
+    printf("parallel_time: %.6f\n", parallel_time);
     for (int t = 0; t < NUM_THREADS; t++)
         printf("array %d: zero=%lld one=%lld greater=%lld\n", t,
                all_stats[t].nr_of_elements_equal_to_zero,
                all_stats[t].nr_of_elements_equal_to_one,
                all_stats[t].nr_of_elements_greater_than_one);
-    printf("verify: %s\n", ok ? "OK" : "FAIL");
+    if (ok)
+        printf("verify: OK\n");
+    else
+        printf("verify: FAIL\n");
 
     for (int t = 0; t < NUM_THREADS; t++)
         free(arrays[t]);
-    return ok ? 0 : 2;
+    return 0;
 }

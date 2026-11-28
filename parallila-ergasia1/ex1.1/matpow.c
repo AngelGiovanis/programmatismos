@@ -1,203 +1,232 @@
 /*
- * Άσκηση 1.1: Υπολογισμός A^p με επαναλαμβανόμενο τετραγωνισμό
- * (binary exponentiation), σειριακά και με Pthreads.
+ * Άσκηση 1.1: Ύψωση πίνακα σε δύναμη, A^p, με επαναλαμβανόμενο τετραγωνισμό
+ * (binary exponentiation). Ο υπολογισμός γίνεται σειριακά και παράλληλα
+ * (Pthreads) και στο τέλος ελέγχουμε ότι βγήκε το ίδιο αποτέλεσμα.
  *
- * Χρήση: ./matpow n p threads
+ * Χρήση:  ./matpow n p threads
  *
- * Η παράλληλη εκδοχή ακολουθεί τον πολλαπλασιασμό μήτρας-διανύσματος των
- * διαφανειών (Pth_mat_vect, Κεφ. 4): κάθε νήμα υπολογίζει ένα συνεχόμενο
- * block γραμμών του αποτελέσματος (block partitioning).
+ * Ιδέα της παράλληλης εκδοχής (όπως ο πολλαπλασιασμός μήτρας-διανύσματος
+ * στο Κεφ. 4 των διαφανειών): κάθε νήμα υπολογίζει ένα κομμάτι από
+ * συνεχόμενες γραμμές του αποτελέσματος.
+ *
+ * Κάθε πίνακας n x n αποθηκεύεται σε έναν μονοδιάστατο πίνακα:
+ * το στοιχείο (i, j) βρίσκεται στη θέση i*n + j.
  */
-#define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
 #include <pthread.h>
 #include "../common/timer.h"
-#include "../common/util.h"
 
-/* Καθολικές (κοινόχρηστες) μεταβλητές: προσπελάσιμες από όλα τα νήματα */
-int  thread_count;
-int  n;                          /* ο πίνακας είναι n x n                     */
-long p;                          /* εκθέτης                                   */
-double *res0, *base0, *tmp0;     /* buffers της παράλληλης εκδοχής           */
-double *par_result;              /* δείκτης στο A^p (τον γράφει το νήμα 0)    */
+/* Κοινόχρηστες μεταβλητές (τις βλέπουν όλα τα νήματα) */
+int thread_count;
+int n;                                  /* ο πίνακας είναι n x n */
+long p;                                 /* ο εκθέτης */
+double *par_res, *par_base, *par_tmp;   /* οι 3 πίνακες της παράλληλης εκδοχής */
+double *par_result;                     /* εδώ το νήμα 0 αφήνει το A^p στο τέλος */
 pthread_barrier_t barrier;
 
-static void Swap(double **a, double **b)
+
+/* Κάνει τον M μοναδιαίο πίνακα: 1 στη διαγώνιο, 0 παντού αλλού. */
+void Set_identity(double *M)
 {
-    double *t = *a;
-    *a = *b;
-    *b = t;
+    for (int i = 0; i < n; i++)
+        for (int j = 0; j < n; j++)
+            M[i*n + j] = 0.0;
+    for (int i = 0; i < n; i++)
+        M[i*n + i] = 1.0;
 }
 
-static void Set_identity(double *M)
-{
-    memset(M, 0, (size_t)n * n * sizeof(double));
-    for (int i = 0; i < n; i++)
-        M[(size_t)i * n + i] = 1.0;
-}
 
 /*
- * C = X * Y μόνο για τις γραμμές [lo, hi) του C. Το στοιχείο (i,j) είναι στη θέση i*n+j.
- * Σειρά βρόχων i-k-j: ο Y και ο C διατρέχονται κατά γραμμές, άρα διαδοχικές
- * προσπελάσεις πέφτουν στην ίδια γραμμή cache (αρχή της τοπικότητας).
- * Τον ίδιο kernel χρησιμοποιούν η σειριακή (lo=0, hi=n) και η παράλληλη εκδοχή,
- * οπότε κάθε στοιχείο υπολογίζεται με τις ίδιες πράξεις στην ίδια σειρά.
+ * C = X * Y, αλλά υπολογίζει ΜΟΝΟ τις γραμμές first_row έως last_row-1 του C.
+ * Η σειριακή εκδοχή την καλεί για όλες τις γραμμές (0 έως n),
+ * ενώ κάθε νήμα μόνο για τις δικές του.
+ *
+ * Σειρά βρόχων i-k-j (αντί για την «κλασική» i-j-k): στον εσωτερικό βρόχο
+ * διατρέχουμε τη γραμμή k του Y και τη γραμμή i του C, δηλαδή διαδοχικές
+ * θέσεις μνήμης, οπότε η κρυφή μνήμη δουλεύει καλά (αρχή της τοπικότητας).
  */
-static void Mul_rows(const double *X, const double *Y, double *C, int lo, int hi)
+void Multiply(double *X, double *Y, double *C, int first_row, int last_row)
 {
-    for (int i = lo; i < hi; i++) {
-        double *Ci = &C[(size_t)i * n];
-        memset(Ci, 0, (size_t)n * sizeof(double));
+    for (int i = first_row; i < last_row; i++) {
+        for (int j = 0; j < n; j++)
+            C[i*n + j] = 0.0;
         for (int k = 0; k < n; k++) {
-            double x = X[(size_t)i * n + k];
-            const double *Yk = &Y[(size_t)k * n];
+            double x = X[i*n + k];
             for (int j = 0; j < n; j++)
-                Ci[j] += x * Yk[j];
+                C[i*n + j] += x * Y[k*n + j];
         }
     }
 }
 
-/* ---------- σειριακός αλγόριθμος (ο ψευδοκώδικας της εκφώνησης) ---------- */
-/* Είσοδος: res = I, base = A. Επιστρέφει τον δείκτη που περιέχει το A^p. */
-static double *Power_serial(double *res, double *base, double *tmp)
+
+/*
+ * Σειριακός αλγόριθμος: ο ψευδοκώδικας της εκφώνησης.
+ * Στην αρχή res = I (μοναδιαίος) και base = A.
+ * Τα «swap» ανταλλάσσουν μόνο τους δείκτες, όχι τα περιεχόμενα των πινάκων.
+ * Επιστρέφει τον δείκτη στον πίνακα που περιέχει το A^p.
+ */
+double *Power_serial(double *res, double *base, double *tmp)
 {
-    for (long e = p; e > 0; e /= 2) {
-        if (e % 2 == 1) {                      /* tmp = res * base  */
-            Mul_rows(res, base, tmp, 0, n);
-            Swap(&res, &tmp);
+    double *t;
+    long e = p;
+
+    while (e > 0) {
+        if (e % 2 == 1) {
+            Multiply(res, base, tmp, 0, n);       /* tmp = res * base */
+            t = res; res = tmp; tmp = t;          /* swap(res, tmp)   */
         }
-        if (e > 1) {                           /* tmp = base * base */
-            Mul_rows(base, base, tmp, 0, n);
-            Swap(&base, &tmp);
+        if (e > 1) {
+            Multiply(base, base, tmp, 0, n);      /* tmp = base * base */
+            t = base; base = tmp; tmp = t;        /* swap(base, tmp)   */
         }
+        e = e / 2;
     }
     return res;
 }
 
-/* ---------- παράλληλος αλγόριθμος ---------- */
+
 /*
- * Τα νήματα δημιουργούνται μία φορά και ζουν για όλη την ύψωση.
- * Κάθε νήμα υπολογίζει πάντα το ίδιο block γραμμών. Ο γενικός τύπος
- * my_rank*n/thread_count δουλεύει και όταν το n δεν διαιρείται με το πλήθος
- * νημάτων, και όταν threads > n (τότε κάποια νήματα παίρνουν κενό block).
+ * Παράλληλος αλγόριθμος. Τα νήματα δημιουργούνται ΜΙΑ φορά και κάνουν όλη
+ * την ύψωση μαζί. Κάθε νήμα υπολογίζει πάντα τις ίδιες γραμμές, από
+ * my_first_row έως my_last_row-1. Ο τύπος my_rank*n/thread_count δουλεύει
+ * και όταν το n δεν διαιρείται ακριβώς με το πλήθος των νημάτων.
  *
- * Κάθε νήμα έχει ΙΔΙΩΤΙΚΑ αντίγραφα των δεικτών res/base/tmp και κάνει τα
- * ίδια swaps με τα άλλα, οπότε όλα «βλέπουν» τους ίδιους πίνακες χωρίς να
- * μοιράζονται δείκτες που αλλάζουν.
+ * Κάθε νήμα έχει ΔΙΚΑ του αντίγραφα των δεικτών res, base, tmp και κάνει
+ * τα ίδια swap με όλα τα άλλα. Έτσι όλα δείχνουν πάντα στους ίδιους πίνακες.
  *
- * Συγχρονισμός: barrier μετά από κάθε πολλαπλασιασμό, γιατί ο επόμενος
- * πολλαπλασιασμός διαβάζει ΟΛΟΚΛΗΡΟ το αποτέλεσμα του προηγούμενου, και ο
- * πίνακας που γίνεται tmp δεν πρέπει να τον διαβάζει πια κανένα νήμα.
- * Mutex δεν χρειάζεται: κάθε στοιχείο εξόδου το γράφει ακριβώς ένα νήμα.
+ * Συγχρονισμός: φράγμα (barrier) μετά από κάθε πολλαπλασιασμό, γιατί
+ *   - ο επόμενος πολλαπλασιασμός διαβάζει ΟΛΟ τον πίνακα που μόλις
+ *     υπολογίστηκε, άρα πρέπει να έχουν τελειώσει όλα τα νήματα τις γραμμές τους,
+ *   - ο πίνακας που γίνεται tmp θα ξαναγραφτεί, άρα δεν πρέπει να τον
+ *     διαβάζει πια κανένα νήμα.
+ * Mutex δεν χρειάζεται: κάθε στοιχείο του αποτελέσματος το γράφει ένα μόνο νήμα.
  */
 void *Thread_work(void *rank)
 {
     long my_rank = (long) rank;
-    int my_first_row = (int)(my_rank * n / thread_count);
-    int my_end_row   = (int)((my_rank + 1) * n / thread_count);  /* μία μετά την τελευταία */
-    double *res = res0, *base = base0, *tmp = tmp0;               /* ιδιωτικοί δείκτες */
+    int my_first_row = my_rank * n / thread_count;
+    int my_last_row  = (my_rank + 1) * n / thread_count;
+    double *res = par_res, *base = par_base, *tmp = par_tmp, *t;
+    long e = p;
 
-    for (long e = p; e > 0; e /= 2) {
+    while (e > 0) {
         if (e % 2 == 1) {
-            Mul_rows(res, base, tmp, my_first_row, my_end_row);
+            Multiply(res, base, tmp, my_first_row, my_last_row);
             pthread_barrier_wait(&barrier);
-            Swap(&res, &tmp);
+            t = res; res = tmp; tmp = t;
         }
         if (e > 1) {
-            Mul_rows(base, base, tmp, my_first_row, my_end_row);
+            Multiply(base, base, tmp, my_first_row, my_last_row);
             pthread_barrier_wait(&barrier);
-            Swap(&base, &tmp);
+            t = base; base = tmp; tmp = t;
         }
+        e = e / 2;
     }
+
     if (my_rank == 0)
-        par_result = res;          /* η main το διαβάζει μετά το join */
+        par_result = res;       /* η main το διαβάζει μετά το pthread_join */
     return NULL;
 }
 
+
 int main(int argc, char *argv[])
 {
-    long thread;                   /* long για συστήματα 64-bit, όπως στις διαφάνειες */
+    long thread;
     pthread_t *thread_handles;
     double start, finish;
+    double init_time, serial_time, parallel_time;
 
     if (argc != 4) {
         fprintf(stderr, "Usage: %s n p threads\n", argv[0]);
         return 1;
     }
-    n            = (int)Parse_long(argv[1], 1, 46340, "n");  /* n*n χωράει σε int */
-    p            = Parse_long(argv[2], 0, 1000000000L, "p");
-    thread_count = (int)Parse_long(argv[3], 1, 100000, "threads");
-    size_t bytes = (size_t)n * n * sizeof(double);
+    n = strtol(argv[1], NULL, 10);
+    p = strtol(argv[2], NULL, 10);
+    thread_count = strtol(argv[3], NULL, 10);
+    if (n < 1 || p < 0 || thread_count < 1) {
+        fprintf(stderr, "Invalid arguments: need n >= 1, p >= 0, threads >= 1\n");
+        return 1;
+    }
+    int size = n * n;           /* πλήθος στοιχείων κάθε πίνακα */
 
-    /* --- δέσμευση και αρχικοποίηση όλων των δομών --- */
+    /* ---- Δέσμευση μνήμης και αρχικοποίηση ---- */
     GET_TIME(start);
-    double *A        = Malloc_or_die(bytes);
-    double *ser_res  = Malloc_or_die(bytes);
-    double *ser_base = Malloc_or_die(bytes);
-    double *ser_tmp  = Malloc_or_die(bytes);
-    res0  = Malloc_or_die(bytes);
-    base0 = Malloc_or_die(bytes);
-    tmp0  = Malloc_or_die(bytes);
-    thread_handles = Malloc_or_die((size_t)thread_count * sizeof(pthread_t));
-    unsigned int seed = 12345;
-    for (size_t i = 0; i < (size_t)n * n; i++)
-        A[i] = (rand_r(&seed) + 1.0) / ((double)RAND_MAX + 2.0);   /* τιμές στο (0, 1) */
+    double *A        = malloc(size * sizeof(double));
+    double *ser_res  = malloc(size * sizeof(double));
+    double *ser_base = malloc(size * sizeof(double));
+    double *ser_tmp  = malloc(size * sizeof(double));
+    par_res  = malloc(size * sizeof(double));
+    par_base = malloc(size * sizeof(double));
+    par_tmp  = malloc(size * sizeof(double));
+    thread_handles = malloc(thread_count * sizeof(pthread_t));
+
+    srand(12345);
+    for (int i = 0; i < size; i++)
+        A[i] = (double) rand() / RAND_MAX;      /* τυχαία τιμή από 0.0 έως 1.0 */
     GET_TIME(finish);
-    double t_init = finish - start;
+    init_time = finish - start;
 
-    /* --- σειριακά --- */
+    /* ---- Σειριακός υπολογισμός ---- */
     GET_TIME(start);
-    Set_identity(ser_res);
-    memcpy(ser_base, A, bytes);
+    Set_identity(ser_res);                          /* res  = I */
+    memcpy(ser_base, A, size * sizeof(double));     /* base = A */
     double *ser_result = Power_serial(ser_res, ser_base, ser_tmp);
     GET_TIME(finish);
-    double t_serial = finish - start;
+    serial_time = finish - start;
 
-    /* --- παράλληλα: ο χρόνος περιλαμβάνει create και join --- */
+    /* ---- Παράλληλος υπολογισμός (ο χρόνος περιλαμβάνει create και join) ---- */
     GET_TIME(start);
-    Set_identity(res0);
-    memcpy(base0, A, bytes);
-    Check_rc(pthread_barrier_init(&barrier, NULL, (unsigned)thread_count), "pthread_barrier_init");
+    Set_identity(par_res);
+    memcpy(par_base, A, size * sizeof(double));
+    pthread_barrier_init(&barrier, NULL, thread_count);
     for (thread = 0; thread < thread_count; thread++)
-        /* αν αποτύχει, τα ήδη ξεκινημένα νήματα θα περίμεναν για πάντα στο barrier,
-           οπότε η Check_rc τερματίζει όλη τη διεργασία */
-        Check_rc(pthread_create(&thread_handles[thread], NULL, Thread_work, (void *) thread),
-                 "pthread_create");
+        pthread_create(&thread_handles[thread], NULL, Thread_work, (void *) thread);
     for (thread = 0; thread < thread_count; thread++)
         pthread_join(thread_handles[thread], NULL);
     GET_TIME(finish);
-    double t_parallel = finish - start;
+    parallel_time = finish - start;
     pthread_barrier_destroy(&barrier);
 
-    /* --- επαλήθευση: ίδιος kernel, ίδια σειρά πράξεων => ίδια bits --- */
-    int same = memcmp(ser_result, par_result, bytes) == 0;
+    /* ---- Επαλήθευση ----
+       Και οι δύο εκδοχές χρησιμοποιούν την ίδια Multiply, άρα κάθε στοιχείο
+       υπολογίζεται με τις ίδιες πράξεις και με την ίδια σειρά. Επομένως τα
+       δύο αποτελέσματα πρέπει να είναι ακριβώς ίδια, byte προς byte (memcmp). */
+    int ok = (memcmp(ser_result, par_result, size * sizeof(double)) == 0);
 
-    /* έλεγχος για overflow: τιμές inf ή nan στο αποτέλεσμα */
+    /* Έλεγχος για υπερχείλιση (overflow): πόσα στοιχεία βγήκαν inf ή nan,
+       και ποια είναι η μεγαλύτερη κανονική τιμή του αποτελέσματος. */
     long nonfinite = 0;
     double max_value = 0.0;
-    for (size_t i = 0; i < (size_t)n * n; i++) {
-        if (!isfinite(ser_result[i]))
+    for (int i = 0; i < size; i++) {
+        if (isinf(ser_result[i]) || isnan(ser_result[i]))
             nonfinite++;
         else if (ser_result[i] > max_value)
             max_value = ser_result[i];
     }
 
     printf("n: %d\np: %ld\nthreads: %d\n", n, p, thread_count);
-    printf("init_time: %.6f\n", t_init);
-    printf("serial_time: %.6f\n", t_serial);
-    printf("parallel_time: %.6f\n", t_parallel);
+    printf("init_time: %.6f\n", init_time);
+    printf("serial_time: %.6f\n", serial_time);
+    printf("parallel_time: %.6f\n", parallel_time);
     printf("max_value: %.6e\n", max_value);
     printf("nonfinite: %ld\n", nonfinite);
-    printf("verify: %s\n", same ? "OK" : "FAIL");
+    if (ok)
+        printf("verify: OK\n");
+    else
+        printf("verify: FAIL\n");
     if (nonfinite > 0)
         printf("warning: result contains inf/nan (overflow)\n");
 
     free(A);
-    free(ser_res); free(ser_base); free(ser_tmp);
-    free(res0); free(base0); free(tmp0);
+    free(ser_res);
+    free(ser_base);
+    free(ser_tmp);
+    free(par_res);
+    free(par_base);
+    free(par_tmp);
     free(thread_handles);
-    return same ? 0 : 2;
+    return 0;
 }

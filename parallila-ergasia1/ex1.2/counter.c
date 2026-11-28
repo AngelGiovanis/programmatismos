@@ -1,55 +1,61 @@
 /*
- * Άσκηση 1.2: Κοινόχρηστος μετρητής που αυξάνουν όλα τα νήματα.
- * Το counter++ είναι ανάγνωση-πρόσθεση-εγγραφή, άρα χωρίς προστασία έχουμε
- * συνθήκη ανταγωνισμού (race condition). Τρεις τρόποι προστασίας:
- *   mutex  : pthread_mutex_lock / unlock γύρω από το counter++
- *   rwlock : pthread_rwlock_wrlock (γράφουμε, άρα κλείδωμα ΕΓΓΡΑΦΗΣ)
- *   atomic : __atomic_fetch_add (μία ατομική εντολή load-modify-store)
+ * Άσκηση 1.2: Όλα τα νήματα αυξάνουν μια κοινόχρηστη μεταβλητή (counter).
  *
- * Χρήση: ./counter threads iterations mutex|rwlock|atomic
+ * Το counter++ ο επεξεργαστής το κάνει σε 3 βήματα: διάβασμα, +1, γράψιμο.
+ * Αν δύο νήματα το κάνουν ταυτόχρονα, μπορεί να χαθεί μια αύξηση
+ * (συνθήκη ανταγωνισμού / race condition). Τρεις τρόποι προστασίας:
+ *   mutex  : pthread_mutex_lock / unlock γύρω από το counter++
+ *   rwlock : pthread_rwlock_wrlock / unlock (κλείδωμα ΕΓΓΡΑΦΗΣ, γιατί γράφουμε)
+ *   atomic : __atomic_fetch_add, μία αδιαίρετη (ατομική) εντολή του επεξεργαστή
+ *
+ * Χρήση:  ./counter threads iterations mutex|rwlock|atomic
+ *         (iterations = επαναλήψεις ΑΝΑ νήμα)
  */
-#define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <pthread.h>
 #include "../common/timer.h"
-#include "../common/util.h"
 
-enum mode { MUTEX, RWLOCK, ATOMIC };
+#define MUTEX  0
+#define RWLOCK 1
+#define ATOMIC 2
 
-/* Καθολικές (κοινόχρηστες) μεταβλητές */
-int  thread_count;
-long iterations;                 /* επαναλήψεις ΑΝΑ νήμα */
-enum mode mode;
-long long counter = 0;           /* η κοινόχρηστη μεταβλητή (αρχικά 0 από τη main) */
-pthread_mutex_t  mutex  = PTHREAD_MUTEX_INITIALIZER;
-pthread_rwlock_t rwlock = PTHREAD_RWLOCK_INITIALIZER;
+/* Κοινόχρηστες μεταβλητές */
+int thread_count;
+long iterations;
+int mode;                       /* MUTEX, RWLOCK ή ATOMIC */
+long long counter = 0;          /* η κοινόχρηστη μεταβλητή, ξεκινά από 0 */
+pthread_mutex_t mutex;
+pthread_rwlock_t rwlock;
 
-/* Ο έλεγχος του mode γίνεται έξω από τον βρόχο, ώστε να μη μετράει στον χρόνο. */
+
+/* Το if για το mode είναι έξω από το for, για να μη μετράει στον χρόνο. */
 void *Thread_work(void *rank)
 {
-    (void) rank;
+    long i;
+
     if (mode == MUTEX) {
-        for (long i = 0; i < iterations; i++) {
+        for (i = 0; i < iterations; i++) {
             pthread_mutex_lock(&mutex);
             counter++;
             pthread_mutex_unlock(&mutex);
         }
     } else if (mode == RWLOCK) {
-        for (long i = 0; i < iterations; i++) {
+        for (i = 0; i < iterations; i++) {
             pthread_rwlock_wrlock(&rwlock);
             counter++;
             pthread_rwlock_unlock(&rwlock);
         }
     } else {
-        /* RELAXED: χρειαζόμαστε μόνο ατομικότητα· το pthread_join εγγυάται
-           ότι η main βλέπει την τελική τιμή. */
-        for (long i = 0; i < iterations; i++)
-            __atomic_fetch_add(&counter, 1, __ATOMIC_RELAXED);
+        /* Ατομική πρόσθεση: το διάβασμα, το +1 και το γράψιμο γίνονται σαν
+           μία εντολή, οπότε κανένα άλλο νήμα δεν μπορεί να «μπει στη μέση». */
+        for (i = 0; i < iterations; i++)
+            __atomic_fetch_add(&counter, 1, __ATOMIC_SEQ_CST);
     }
     return NULL;
 }
+
 
 int main(int argc, char *argv[])
 {
@@ -61,34 +67,48 @@ int main(int argc, char *argv[])
         fprintf(stderr, "Usage: %s threads iterations mutex|rwlock|atomic\n", argv[0]);
         return 1;
     }
-    thread_count = (int)Parse_long(argv[1], 1, 100000, "threads");
-    iterations   = Parse_long(argv[2], 0, 1000000000000L, "iterations");
-    if      (strcmp(argv[3], "mutex")  == 0) mode = MUTEX;
-    else if (strcmp(argv[3], "rwlock") == 0) mode = RWLOCK;
-    else if (strcmp(argv[3], "atomic") == 0) mode = ATOMIC;
-    else {
+    thread_count = strtol(argv[1], NULL, 10);
+    iterations   = strtol(argv[2], NULL, 10);
+    if (thread_count < 1 || iterations < 0) {
+        fprintf(stderr, "Invalid arguments: need threads >= 1, iterations >= 0\n");
+        return 1;
+    }
+    if (strcmp(argv[3], "mutex") == 0) {
+        mode = MUTEX;
+    } else if (strcmp(argv[3], "rwlock") == 0) {
+        mode = RWLOCK;
+    } else if (strcmp(argv[3], "atomic") == 0) {
+        mode = ATOMIC;
+    } else {
         fprintf(stderr, "Unknown mode '%s' (use mutex, rwlock or atomic)\n", argv[3]);
         return 1;
     }
 
-    thread_handles = Malloc_or_die((size_t)thread_count * sizeof(pthread_t));
+    pthread_mutex_init(&mutex, NULL);
+    pthread_rwlock_init(&rwlock, NULL);
+    thread_handles = malloc(thread_count * sizeof(pthread_t));
 
     GET_TIME(start);
     for (thread = 0; thread < thread_count; thread++)
-        Check_rc(pthread_create(&thread_handles[thread], NULL, Thread_work, (void *) thread),
-                 "pthread_create");
+        pthread_create(&thread_handles[thread], NULL, Thread_work, (void *) thread);
     for (thread = 0; thread < thread_count; thread++)
         pthread_join(thread_handles[thread], NULL);
     GET_TIME(finish);
 
-    long long expected = (long long)thread_count * iterations;
-    printf("threads: %d\niterations: %ld\nmode: %s\n", thread_count, iterations, argv[3]);
-    printf("final: %lld\nexpected: %lld\n", counter, expected);
+    long long expected = (long long) thread_count * iterations;
+    printf("threads: %d\n", thread_count);
+    printf("iterations: %ld\n", iterations);
+    printf("mode: %s\n", argv[3]);
+    printf("final: %lld\n", counter);
+    printf("expected: %lld\n", expected);
     printf("time: %.6f\n", finish - start);
-    printf("verify: %s\n", counter == expected ? "OK" : "FAIL");
+    if (counter == expected)
+        printf("verify: OK\n");
+    else
+        printf("verify: FAIL\n");
 
     pthread_mutex_destroy(&mutex);
     pthread_rwlock_destroy(&rwlock);
     free(thread_handles);
-    return counter == expected ? 0 : 2;
+    return 0;
 }
