@@ -1,0 +1,17 @@
+# εκτελέσιμα που παράγει το make
+ex1.1/matpow
+ex1.1/matpow_tsan
+ex1.2/counter
+ex1.2/counter_tsan
+ex1.3/stats_O2
+ex1.3/stats_O0
+ex1.3/stats_padded_O2
+ex1.3/stats_padded_O0
+ex1.3/stats_tsan
+ex1.3/stats_padded_tsan
+ex1.4/bank
+ex1.4/bank_tsan
+ex1.5/bar_*
+!ex1.5/bar_*.c
+*.dSYM/
+*.o
