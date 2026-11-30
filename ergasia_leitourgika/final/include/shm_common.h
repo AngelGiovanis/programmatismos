@@ -9,11 +9,18 @@
 #include <semaphore.h>
 
 /* POSIX shm names start with '/'. On Linux the object appears as
-   /dev/shm/k22_shm_demo while it exists. */
+   /dev/shm/<name> while it exists. */
 
 #define DATA_SIZE 256
 #define CHECKSUM_SIZE 8
 #define SEPARATOR '|'
+
+//το μεγαλυτερο κειμενο που μπορει να στειλει ο χρηστης
+//χρειαζομαστε χωρο για το |, το checksum και το \0 στο τελος
+#define MAX_TEXT_SIZE (DATA_SIZE - CHECKSUM_SIZE - 2)
+
+#define NUM_EDGES 4
+#define SETTINGS_NAME "/settings" //shared memory με τις παραμετρους του ./start
 
 
 enum message_type {
@@ -35,14 +42,13 @@ enum from_who{
 };
 
 struct message {
-    enum message_type type ;   
+    enum message_type type ;
     size_t length;
-    char  data[256]; //checksum βρισκεται εδω
+    char  data[DATA_SIZE]; //checksum βρισκεται εδω
 };
 
 struct mail{
-    //TODO Sems: empty full mutex
-    struct message message; 
+    struct message message;
 
     sem_t empty;
     sem_t full;
@@ -52,6 +58,13 @@ struct mail{
 struct edge{
     struct mail left;
     struct mail right;
+};
+
+//οι παραμετροι του ./start που χρειαζονται και οι αλλες διεργασιες
+//το ./proc δεν παιρνει το n απο την γραμμη εντολων, το διαβαζει απο εδω
+struct settings{
+    double probability;
+    int max_attempts;
 };
 
 #endif

@@ -9,22 +9,20 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <time.h>
+#include <unistd.h>
 #include "errexit.h"
 
 
 struct thread_information {
     struct edge **edges;
-    double propability;
-};
-
-struct thread_information_processes{
-    struct edge ** edges;
-    double retries;
+    double probability;
 };
 
 struct proc_context {
-    struct mail* left;
-    struct mail* right;
+    struct mail* left;  //we send here (P -> ENC), look at the diagram
+    struct mail* right; //we read from here (ENC -> P)
+    int process_id;     //1 for p1, 2 for p2
     int max_attempts;
 
     enum message_type response_type;
@@ -33,32 +31,14 @@ struct proc_context {
     pthread_mutex_t state_mutex;
 
     int shutting_down;
+    int sent_term; //1 if our user typed TERM, 0 if the TERM came from the other process
 };
-
-int append_checksum(struct message *message){
-    static const char hex[] = "0123456789abcdef";
-    const size_t checksum_length = 1 + CHECKSUM_SIZE;
-
-    if (message == NULL || message->length > DATA_SIZE - checksum_length - 1) {
-        return -1;
-    }
-
-    uint32_t checksum = hash_data(message->data, message->length);
-    char *suffix = message->data + message->length;
-    suffix[0] = SEPARATOR;
-    for (size_t i = 0; i < CHECKSUM_SIZE; ++i) {
-        suffix[i + 1] = hex[(checksum >> ((CHECKSUM_SIZE - 1 - i) * 4)) & 0x0f];
-    }
-    message->length += checksum_length;
-    message->data[message->length] = '\0';
-    return 0;
-}
 
 
 void *enc2_incoming(void *argument){
-    //*while true 
+    //*while true
 
-    struct edge ** edges = argument; 
+    struct edge ** edges = argument;
     struct message message;
 
     while(1){
@@ -68,7 +48,7 @@ void *enc2_incoming(void *argument){
 
         //if it is term
         if(message.type == TERM){
-            //send it to the p1 
+            //send it to the p2
             mailbox_send(&edges[3]->right,&message);
             break;
         }
@@ -85,7 +65,7 @@ void *enc2_incoming(void *argument){
             int checksum_check = verify_checksum(&message);
 
             //response we are going to send to the other process
-    
+
             struct message response;
 
             response.length = 0;
@@ -93,12 +73,8 @@ void *enc2_incoming(void *argument){
 
             //if checksum is correct(we send ACK)
             if(checksum_check == 1){
-                //find seperator update length
-                char *separator = strchr(message.data, SEPARATOR);
-
-                message.length = (size_t)(separator - message.data);
-
-                message.data[message.length] = '\0';
+                //remove the |checksum from the end, only the text stays
+                remove_checksum(&message);
 
                 //send the text to the process
                 mailbox_send(&edges[3]->right,&message);
@@ -109,7 +85,7 @@ void *enc2_incoming(void *argument){
             else{ //*If the checksum is wrong we have to send nack
                 response.type = NACK;
             }
-            //here we send a response to the other process either ack or nack 
+            //here we send a response to the other process either ack or nack
             mailbox_send(&edges[2]->right,&response);
         }
     }
@@ -132,10 +108,15 @@ void*enc2_outgoing(void *argument){
         else if (message.type == DATA){
             //we add the hash
             if(append_checksum(&message) == -1){
-                 continue;
+                //create_message already checks the size so this should not happen,
+                //but if it does we answer NACK so p2 doesnt wait for an answer forever
+                struct message response;
+                create_message(&response,NACK,NULL);
+                mailbox_send(&edges[3]->right,&response);
+                continue;
             }
             mailbox_send(&edges[2]->right,&message);
-            //we send it to &edges[1]->left
+            //we send it to &edges[2]->right
         }
     }
     return NULL;
@@ -144,7 +125,7 @@ void*enc2_outgoing(void *argument){
 void* chan_to_enc1(void *argument){
     struct thread_information *context  = argument;
     struct edge ** edges = context->edges;
-    double p = context->propability;
+    double p = context->probability;
 
     struct message message;
 
@@ -155,15 +136,14 @@ void* chan_to_enc1(void *argument){
         }
 
         if(message.type == DATA){
+            //only DATA gets corrupted, TERM ACK and NACK pass as they are
             corrupt_message(&message,message.length,p);
             mailbox_send(&edges[1]->right,&message);
         }
-
-        if(message.type == NACK || message.type == ACK){
+        else if(message.type == NACK || message.type == ACK){
             mailbox_send(&edges[1]->right,&message);
-            continue;
         }
-        if(message.type == TERM){
+        else if(message.type == TERM){
             mailbox_send(&edges[1]->right,&message);
             break;
         }
@@ -174,7 +154,7 @@ void* chan_to_enc1(void *argument){
 void* chan_to_enc2(void *argument){
     struct thread_information *context  = argument;
     struct edge ** edges = context->edges;
-    double p = context->propability;
+    double p = context->probability;
 
     struct message message;
 
@@ -185,15 +165,14 @@ void* chan_to_enc2(void *argument){
         }
 
         if(message.type == DATA){
+            //only DATA gets corrupted, TERM ACK and NACK pass as they are
             corrupt_message(&message,message.length,p);
             mailbox_send(&edges[2]->left,&message);
         }
-
-        if(message.type == NACK || message.type == ACK){
+        else if(message.type == NACK || message.type == ACK){
             mailbox_send(&edges[2]->left,&message);
-            continue;
         }
-        if(message.type == TERM){
+        else if(message.type == TERM){
             mailbox_send(&edges[2]->left,&message);
             break;
         }
@@ -218,7 +197,12 @@ void*enc1_outgoing(void *argument){
         else if (message.type == DATA){
             //we add the hash
             if(append_checksum(&message) == -1){
-                 continue;
+                //create_message already checks the size so this should not happen,
+                //but if it does we answer NACK so p1 doesnt wait for an answer forever
+                struct message response;
+                create_message(&response,NACK,NULL);
+                mailbox_send(&edges[0]->right,&response);
+                continue;
             }
             mailbox_send(&edges[1]->left,&message);
             //we send it to &edges[1]->left
@@ -228,9 +212,9 @@ void*enc1_outgoing(void *argument){
 }
 
 void *enc1_incoming(void *argument){
-//*while true 
+    //*while true
 
-struct edge ** edges = argument; 
+    struct edge ** edges = argument;
     struct message message;
 
     while(1){
@@ -240,7 +224,7 @@ struct edge ** edges = argument;
 
         //if it is term
         if(message.type == TERM){
-            //send it to the p1 
+            //send it to the p1
             mailbox_send(&edges[0]->right,&message);
             break;
         }
@@ -257,7 +241,7 @@ struct edge ** edges = argument;
             int checksum_check = verify_checksum(&message);
 
             //response we are going to send to the other process
-    
+
             struct message response;
 
             response.length = 0;
@@ -265,12 +249,8 @@ struct edge ** edges = argument;
 
             //if checksum is correct(we send ACK)
             if(checksum_check == 1){
-                //find seperator update length
-                char *separator = strchr(message.data, SEPARATOR);
-
-                message.length = (size_t)(separator - message.data);
-
-                message.data[message.length] = '\0';
+                //remove the |checksum from the end, only the text stays
+                remove_checksum(&message);
 
                 //send the text to the process
                 mailbox_send(&edges[0]->right,&message);
@@ -281,16 +261,68 @@ struct edge ** edges = argument;
             else{ //*If the checksum is wrong we have to send nack
                 response.type = NACK;
             }
-            //here we send a response to the other process either ack or nack 
+            //here we send a response to the other process either ack or nack
             mailbox_send(&edges[1]->left,&response);
         }
     }
     return NULL;
 }
 
-void *p1_sender(void * argument){
+//sends TERM to our enc and remembers that we are the ones that started the termination
+static void send_term(struct proc_context *context){
+    struct message term;
+    create_message(&term,TERM,NULL);
+
+    pthread_mutex_lock(&context->state_mutex);
+    context->sent_term = 1;
+    pthread_mutex_unlock(&context->state_mutex);
+
+    mailbox_send(context->left,&term);
+}
+
+//reads a line from the terminal with read() and not with fgets
+//when the other process sends TERM we have to cancel the sender while it waits for the user,
+//read() is always a cancellation point but fgets is not on every system (on macOS it isnt)
+//returns the length of the line or -1 if stdin closed (ctrl+d)
+//if the line didnt fit in the buffer *too_long becomes 1 (we still read the whole line,
+//otherwise the rest of it would be sent as a new message)
+static int read_line(char *buffer, size_t size, int *too_long){
+    size_t length = 0;
+    char c;
+    *too_long = 0;
+
+    while(1){
+        ssize_t result = read(STDIN_FILENO,&c,1);
+
+        if(result <= 0){
+            if(length == 0){
+                return -1; //nothing was read, stdin closed
+            }
+            break; //last line without \n
+        }
+
+        if(c == '\n'){
+            break;
+        }
+
+        if(length < size - 1){
+            buffer[length] = c;
+            length++;
+        }
+        else{
+            *too_long = 1;
+        }
+    }
+
+    buffer[length] = '\0';
+    return (int)length;
+}
+
+//p1 and p2 do exactly the same thing, only the mailboxes are different (they are in the context)
+void *proc_sender(void * argument){
     struct proc_context *context  = argument;
     char input[DATA_SIZE];
+    int too_long;
 
     while(1){
         pthread_mutex_lock(&context->state_mutex);
@@ -301,54 +333,59 @@ void *p1_sender(void * argument){
             return NULL;
         }
 
-        printf("P1 Input: ");
+        printf("P%d Input: ",context->process_id);
+        fflush(stdout); //the prompt has no \n so it wont be printed until we flush
 
         //read from terminal
-        if(fgets(input,sizeof(input),stdin) == NULL){
-            //it failed
-            struct message term;
-            term.type = TERM;
-            term.length = 0;
-            term.data[0] = '\0';
-
-            mailbox_send(context->left,&term);
+        if(read_line(input,sizeof(input),&too_long) == -1){
+            //stdin closed (ctrl+d), we treat it like TERM
+            send_term(context);
             return NULL;
-
         }
-        
-        input[strcspn(input, "\r\n")] = '\0'; //removes the \n at the end of fgets
+
+        input[strcspn(input, "\r")] = '\0'; //removes the \r if the terminal sends \r\n
+
+        if(too_long == 1){
+            fprintf(stderr,"message too long (max %d characters)\n",MAX_TEXT_SIZE);
+            continue;
+        }
 
         if(strcmp(input,"TERM") == 0){
             //they sent a term
-
-            struct message term;
-            term.type = TERM;
-            term.length = 0;
-            term.data[0] = '\0';
-
-            mailbox_send(context->left,&term);
+            send_term(context);
             return NULL;
         }
 
-        struct message pending;
+        if(input[0] == '\0'){
+            //empty line, nothing to send
+            continue;
+        }
+
+        struct message pending; //copy of the message, we keep it until we get ACK or we run out of tries
         int tries = 0;
         int receiver_thread_ack = 0;
 
         if(create_message(&pending,DATA,input) == -1){
             continue;
-        } 
+        }
 
 
 
         while(tries < context->max_attempts && receiver_thread_ack == 0){
             pthread_mutex_lock(&context->state_mutex);
             context->response_type = NO_MESSAGE;
+            shutting_down = context->shutting_down;
             pthread_mutex_unlock(&context->state_mutex);
+
+            if(shutting_down == 1){
+                //the other process sent TERM, we dont send again
+                break;
+            }
 
             mailbox_send(context->left,&pending);
             tries++;
-            
-            sem_wait(&context->response_ready); //we wait to get an answer back from the message we sent 
+
+            sem_wait(&context->response_ready); //we wait to get an answer back from the message we sent
             //now we got the response
 
             pthread_mutex_lock(&context->state_mutex);
@@ -366,10 +403,16 @@ void *p1_sender(void * argument){
             //if response is nack then we keep going
 
         }
+
+        if(receiver_thread_ack == 0 && shutting_down == 0){
+            //we sent it max_attempts times and every time we got NACK
+            printf("Message \"%s\" was not delivered after %d tries\n",input,context->max_attempts);
+            fflush(stdout);
+        }
     }
 }
 
-void *p1_receiver(void * argument){
+void *proc_receiver(void * argument){
     struct proc_context *context  = argument;
 
     struct message message;
@@ -379,21 +422,34 @@ void *p1_receiver(void * argument){
             return NULL;
         }
         if(message.type == DATA){
-            printf("Received: %s\n",message.data);
-
+            printf("\nReceived: %s\n",message.data);
+            fflush(stdout);
         }
         else if(message.type == TERM){
             pthread_mutex_lock(&context->state_mutex);
             context->shutting_down = 1;
+            int sent_term = context->sent_term;
             pthread_mutex_unlock(&context->state_mutex);
-            
-            sem_post(&context->response_ready); //notify otbher thread that we changed a value
+
+            if(sent_term == 0){
+                //the other process sent TERM. it passed through the threads that go towards us
+                //(other enc -> chan -> our enc) and they all ended, but the threads that go
+                //the other way are still waiting for a message, so we send TERM back to close them too
+                printf("\nThe other process sent TERM, shutting down\n");
+                fflush(stdout);
+
+                struct message term;
+                create_message(&term,TERM,NULL);
+                mailbox_send(context->left,&term);
+            }
+
+            sem_post(&context->response_ready); //notify other thread that we changed a value
             break;
         }
         else if(message.type == ACK || message.type == NACK){
             //if it is ack or nack i have to communicate with sender thread
             pthread_mutex_lock(&context->state_mutex);
-            
+
             context->response_type = message.type;
             pthread_mutex_unlock(&context->state_mutex);
 
@@ -404,130 +460,19 @@ void *p1_receiver(void * argument){
     return NULL;
 }
 
-void *p2_sender(void * argument){
-    struct proc_context *context  = argument;
-    char input[DATA_SIZE];
-
-    while(1){
-        pthread_mutex_lock(&context->state_mutex);
-        int shutting_down = context->shutting_down;
-        pthread_mutex_unlock(&context->state_mutex);
-
-        if(shutting_down == 1){
-            return NULL;
-        }
-
-        printf("P2 Input: ");
-
-        //read from terminal
-        if(fgets(input,sizeof(input),stdin) == NULL){
-            //it failed
-            struct message term;
-            term.type = TERM;
-            term.length = 0;
-            term.data[0] = '\0';
-
-            mailbox_send(context->left,&term);
-            return NULL;
-
-        }
-        
-        input[strcspn(input, "\r\n")] = '\0'; //removes the \n at the end of fgets
-
-        if(strcmp(input,"TERM") == 0){
-            //they sent a term
-
-            struct message term;
-            term.type = TERM;
-            term.length = 0;
-            term.data[0] = '\0';
-
-            mailbox_send(context->left,&term);
-            return NULL;
-        }
-
-        struct message pending;
-        int tries = 0;
-        int receiver_thread_ack = 0;
-
-        if(create_message(&pending,DATA,input) == -1){
-            continue;
-        } 
-
-
-
-        while(tries < context->max_attempts && receiver_thread_ack == 0){
-            pthread_mutex_lock(&context->state_mutex);
-            context->response_type = NO_MESSAGE;
-            pthread_mutex_unlock(&context->state_mutex);
-
-            mailbox_send(context->left,&pending);
-            tries++;
-            
-            sem_wait(&context->response_ready); //we wait to get an answer back from the message we sent 
-            //now we got the response
-
-            pthread_mutex_lock(&context->state_mutex);
-            enum message_type response = context->response_type;
-            shutting_down = context->shutting_down;
-            pthread_mutex_unlock(&context->state_mutex);
-
-            if(shutting_down == 1){
-                break;
-            }
-            if(response == ACK){
-                receiver_thread_ack = 1;
-            }
-
-            //if response is nack then we keep going
-
-        }
-    }
-}
-void *p2_receiver(void * argument){
-    struct proc_context *context  = argument;
-
-    struct message message;
-
-    while(1){
-        if(mailbox_read(context->right,&message) == -1){
-            return NULL;
-        }
-        if(message.type == DATA){
-            printf("Received: %s\n",message.data);
-
-        }
-        else if(message.type == TERM){
-            pthread_mutex_lock(&context->state_mutex);
-            context->shutting_down = 1;
-            pthread_mutex_unlock(&context->state_mutex);
-            
-            sem_post(&context->response_ready); //notify otbher thread that we changed a value
-            break;
-        }
-        else if(message.type == ACK || message.type == NACK){
-            //if it is ack or nack i have to communicate with sender thread
-            pthread_mutex_lock(&context->state_mutex);
-            
-            context->response_type = message.type;
-            pthread_mutex_unlock(&context->state_mutex);
-
-            sem_post(&context->response_ready);
-            continue;
-        }
-    }
-    return NULL;
-}
-
-//we essentially run the threads that are goin to be looping for the enc1  
+//we essentially run the threads that are goin to be looping for the enc1
 void run_enc1(struct edge ** edges){
     pthread_t outgoing;
     pthread_t incoming;
 
-    pthread_create(&outgoing,NULL,enc1_outgoing,edges);
-    pthread_create(&incoming,NULL,enc1_incoming,edges);
+    if((errno = pthread_create(&outgoing,NULL,enc1_outgoing,edges)) != 0){
+        die("pthread_create");
+    }
+    if((errno = pthread_create(&incoming,NULL,enc1_incoming,edges)) != 0){
+        die("pthread_create");
+    }
 
-    //join threads
+    //join threads, each one ends when a TERM passes through it
     pthread_join(outgoing,NULL);
     pthread_join(incoming,NULL);
 
@@ -538,119 +483,109 @@ void run_enc2(struct edge ** edges){
     pthread_t incoming;
 
     //create threads!!!
-    pthread_create(&outgoing,NULL,enc2_outgoing,edges);
-    pthread_create(&incoming,NULL,enc2_incoming,edges);
-    //TODO add pthread create checking
-    //join threads
+    if((errno = pthread_create(&outgoing,NULL,enc2_outgoing,edges)) != 0){
+        die("pthread_create");
+    }
+    if((errno = pthread_create(&incoming,NULL,enc2_incoming,edges)) != 0){
+        die("pthread_create");
+    }
+
+    //join threads, each one ends when a TERM passes through it
     pthread_join(outgoing,NULL);
     pthread_join(incoming,NULL);
 
-
-
 }
 
-void run_chan(struct edge **edges, double propability){
+void run_chan(struct edge **edges, double probability){
     pthread_t to_enc2;
     pthread_t to_enc1;
+
+    //seed for rand(), otherwise every run corrupts the same characters
+    srand((unsigned int)(time(NULL) ^ getpid()));
 
     //context to pass to the thread functions
     struct thread_information context = {
         .edges = edges,
-        .propability = propability
+        .probability = probability
     };
 
     //*create threads
-    pthread_create(&to_enc1,NULL,chan_to_enc1,&context);
-    pthread_create(&to_enc2,NULL,chan_to_enc2,&context);
+    if((errno = pthread_create(&to_enc1,NULL,chan_to_enc1,&context)) != 0){
+        die("pthread_create");
+    }
+    if((errno = pthread_create(&to_enc2,NULL,chan_to_enc2,&context)) != 0){
+        die("pthread_create");
+    }
 
     //*join threads
     pthread_join(to_enc1, NULL);
     pthread_join(to_enc2, NULL);
 }
 
-int initialize_context(struct proc_context* context,struct edge **edges,int process_id,int max_attempts){
+static int initialize_context(struct proc_context* context,struct edge **edges,int process_id,int max_attempts){
     if(context == NULL || edges == NULL){
         return -1;
     }
 
+    //look at the diagram: p1 is on edge[0], p2 is on edge[3]
+    //left goes down (P -> ENC), right goes up (ENC -> P)
     if(process_id == 1){
         context->left = &edges[0]->left;
         context->right = &edges[0]->right;
-
-        context->max_attempts = max_attempts;
-        context->response_type = NO_MESSAGE;
-        context->shutting_down = 0;
-        //initialize semaphores 
-        if(sem_init(&context->response_ready,0,0) == -1){
-            return -1;
-        }   
-        if (pthread_mutex_init(&context->state_mutex, NULL) != 0) {
-            sem_destroy(&context->response_ready);
-            return -1;
-        }
-        return 0;     
     }
     else if (process_id == 2){
         context->left = &edges[3]->left;
         context->right = &edges[3]->right;
-
-        context->max_attempts = max_attempts;
-        context->response_type = NO_MESSAGE;
-        context->shutting_down = 0;
-        //initialize semaphores 
-        if(sem_init(&context->response_ready,0,0) == -1){
-            return -1;
-        }   
-        if (pthread_mutex_init(&context->state_mutex, NULL) != 0) {
-            sem_destroy(&context->response_ready);
-            return -1;
-        }
-        return 0;   
-
     }
     else{
         return -1;
     }
+
+    context->process_id = process_id;
+    context->max_attempts = max_attempts;
+    context->response_type = NO_MESSAGE;
+    context->shutting_down = 0;
+    context->sent_term = 0;
+
+    //initialize semaphores
+    if(sem_init(&context->response_ready,0,0) == -1){
+        return -1;
+    }
+    if (pthread_mutex_init(&context->state_mutex, NULL) != 0) {
+        sem_destroy(&context->response_ready);
+        return -1;
+    }
+    return 0;
 }
 
 
-void run_p1(struct edge** edges,int n){
+void run_proc(struct edge** edges,int process_id,int n){
 
     struct proc_context context;
-    if(initialize_context(&context,edges,1,n) == -1){
+    if(initialize_context(&context,edges,process_id,n) == -1){
         die("initialize_context");
     }
-    
+
     pthread_t sender;
     pthread_t receiver;
 
-    //create threads for procvess 1
-    pthread_create(&sender,NULL,p1_sender,&context);
-    pthread_create(&receiver,NULL,p1_receiver,&context);
-
-    //join threads 
-    pthread_join(sender,NULL);
-    pthread_join(receiver,NULL);
-    
-}
-
-void run_p2(struct edge** edges,int n){
-
-    struct proc_context context;
-    if(initialize_context(&context,edges,2,n) == -1){
-        die("initlaize_context");
+    //create threads for the process
+    if((errno = pthread_create(&sender,NULL,proc_sender,&context)) != 0){
+        die("pthread_create");
     }
-    
-    pthread_t sender;
-    pthread_t receiver;
+    if((errno = pthread_create(&receiver,NULL,proc_receiver,&context)) != 0){
+        die("pthread_create");
+    }
 
-    //create threads for procvess 1
-    pthread_create(&sender,NULL,p2_sender,&context);
-    pthread_create(&receiver,NULL,p2_receiver,&context);
-
-    //join threads 
-    pthread_join(sender,NULL);
+    //the receiver ends only when TERM arrives, so after this everything is closing
     pthread_join(receiver,NULL);
-    
-}
 
+    //the sender might still be stuck in read_line waiting for the user to type something,
+    //so we cancel it (read() is a cancellation point, so it stops there)
+    //if the sender has already ended (it sent the TERM) cancel does nothing
+    pthread_cancel(sender);
+    pthread_join(sender,NULL);
+
+    sem_destroy(&context.response_ready);
+    pthread_mutex_destroy(&context.state_mutex);
+}

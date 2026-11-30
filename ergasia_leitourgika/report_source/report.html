@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="el">
+<head>
+<meta charset="utf-8">
+<title>Λειτουργικά Συστήματα - 1η Εργασία</title>
+<style>
+  @page {
+    size: A4;
+    margin: 18mm 20mm 18mm 20mm;
+    @bottom-center { content: counter(page); font-family: "Helvetica Neue", Arial, sans-serif; font-size: 9pt; color: #666; }
+  }
+  * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  body { font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; font-size: 10.5pt; line-height: 1.45; color: #111; background: #fff; margin: 0; }
+  h1 { font-size: 17pt; margin: 0 0 3pt; }
+  .meta { color: #444; margin: 0; }
+  .who { margin: 8pt 0 4pt; }
+  h2 { font-size: 12.5pt; margin: 14pt 0 5pt; padding-bottom: 2pt; border-bottom: 1px solid #bbb; break-after: avoid; }
+  p { margin: 0 0 6pt; }
+  code { font-family: Menlo, Consolas, monospace; font-size: 9.3pt; background: #f1f1f1; padding: 0 2px; border-radius: 2px; }
+  pre { font-family: Menlo, Consolas, monospace; font-size: 9.3pt; background: #f4f4f4; border-left: 3px solid #999; padding: 6pt 9pt; margin: 4pt 0 8pt; break-inside: avoid; white-space: pre-wrap; }
+  pre code { background: none; padding: 0; }
+  ul, ol { margin: 2pt 0 7pt; padding-left: 18pt; }
+  li { margin-bottom: 2pt; }
+  ol.problems li { margin-bottom: 5pt; }
+  table.files { border-collapse: collapse; margin: 2pt 0 6pt; }
+  table.files td { padding: 2pt 10pt 2pt 0; vertical-align: top; }
+  table.files td:first-child { white-space: nowrap; }
+  figure { margin: 6pt 0 10pt; text-align: center; break-inside: avoid; }
+  figure img { width: 100%; border: 1px solid #ddd; }
+  figcaption { font-size: 9.3pt; color: #444; margin-top: 3pt; }
+  .term { font-weight: bold; }
+</style>
+</head>
+<body>
+
+<h1>Λειτουργικά Συστήματα (Κ22) — 1η Εργασία</h1>
+<p class="meta">Περίοδος 2026-2027 · Τμήμα Αρτίων ΑΜ · Τεκμηρίωση</p>
+<p class="who">Ονοματεπώνυμο: ………………………………… &nbsp;&nbsp; ΑΜ: ……………………</p>
+
+<h2>1. Περιγραφή</h2>
+<p>Το πρόγραμμα υλοποιεί ανταλλαγή μηνυμάτων ανάμεσα σε δύο χρήστες (P1 και P2) μέσα από ένα κανάλι που αλλοιώνει τα μηνύματα. Υπάρχουν πέντε διεργασίες: P1, P2, ENC1, ENC2 και CHAN.</p>
+<p>Ο χρήστης γράφει μια γραμμή κειμένου στην P1 (ή στην P2). Η ENC του αποστολέα προσθέτει στο μήνυμα ένα checksum, η CHAN αλλοιώνει τυχαία χαρακτήρες και η ENC του παραλήπτη ελέγχει το checksum. Αν το μήνυμα είναι σωστό, εμφανίζεται στον άλλο χρήστη και ο αποστολέας παίρνει ACK. Αν δεν είναι, ο αποστολέας παίρνει NACK και ξαναστέλνει το ίδιο μήνυμα, έως N φορές συνολικά.</p>
+<p>Οι διεργασίες επικοινωνούν με διαμοιραζόμενη μνήμη (POSIX shared memory) και σημαφόρους (POSIX semaphores). Κάθε διεργασία έχει δύο νήματα (threads), ένα για κάθε κατεύθυνση, ώστε η αποστολή και η λήψη να γίνονται παράλληλα.</p>
+
+<h2>2. Αρχεία</h2>
+<table class="files">
+  <tr><td><code>start.c</code></td><td>Δημιουργεί τις δομές IPC και, με <code>fork()</code>, τις διεργασίες ENC1, CHAN και ENC2. Στο τέλος αποδεσμεύει τις δομές IPC.</td></tr>
+  <tr><td><code>proc.c</code></td><td>Οι διεργασίες P1 και P2 (<code>./proc 1</code> και <code>./proc 2</code>).</td></tr>
+  <tr><td><code>modules/thread_functions.c</code></td><td>Οι συναρτήσεις των threads όλων των διεργασιών.</td></tr>
+  <tr><td><code>modules/functionality.c</code></td><td>Αποστολή/λήψη από mailbox, checksum και αλλοίωση μηνυμάτων.</td></tr>
+  <tr><td><code>include/shm_common.h</code></td><td>Οι δομές που βρίσκονται στη διαμοιραζόμενη μνήμη.</td></tr>
+  <tr><td><code>include/functionality.h</code></td><td>Δηλώσεις των συναρτήσεων του <code>functionality.c</code>.</td></tr>
+  <tr><td><code>include/thread_functions.h</code></td><td>Δηλώσεις των συναρτήσεων του <code>thread_functions.c</code>.</td></tr>
+  <tr><td><code>include/errexit.h</code></td><td>Η <code>die()</code> για τον χειρισμό λαθών.</td></tr>
+  <tr><td><code>Makefile</code></td><td><code>make</code>, <code>make clean</code>, <code>make tar</code>.</td></tr>
+</table>
+<p>Τα <code>errexit.h</code> και <code>shm_common.h</code> βασίζονται σε αρχεία από τα παραδείγματα του φροντιστηρίου.</p>
+
+<h2>3. Μεταγλώττιση και εκτέλεση</h2>
+<pre><code>make
+./start -p 0.05 -n 3     # 1ο τερματικό
+./proc 1                 # 2ο τερματικό
+./proc 2                 # 3ο τερματικό</code></pre>
+<p>Το <code>-p</code> είναι η πιθανότητα αλλοίωσης κάθε χαρακτήρα (πραγματικός αριθμός στο [0, 1]) και το <code>-n</code> ο μέγιστος αριθμός αποστολών κάθε μηνύματος, μαζί με την πρώτη (θετικός ακέραιος). Αν μια παράμετρος λείπει ή είναι εκτός ορίων, το <code>start</code> τυπώνει μήνυμα χρήσης και τερματίζει χωρίς να δημιουργήσει δομές IPC.</p>
+<p>Στις P1 και P2 ο χρήστης γράφει μηνύματα. Με <code>TERM</code> (ή Ctrl-D) τερματίζουν όλες οι διεργασίες. Το <code>make clean</code> σβήνει τα εκτελέσιμα και το <code>make tar</code> φτιάχνει το αρχείο της υποβολής.</p>
+
+<h2>4. Αρχιτεκτονική</h2>
+<figure>
+  <img src="diagram.png" alt="Διάγραμμα: P1 και P2 συνδέονται με ENC1 και ENC2, που συνδέονται με τη CHAN">
+  <figcaption>Σχήμα 1. Οι διεργασίες και οι ακμές (χώροι διαμοιραζόμενης μνήμης) που τις συνδέουν.</figcaption>
+</figure>
+<p>Κάθε ακμή του σχήματος είναι ένας χώρος διαμοιραζόμενης μνήμης με μια δομή <code>struct edge</code>. Κάθε ακμή έχει δύο mailboxes, τα <code>left</code> και <code>right</code>, ένα για κάθε κατεύθυνση. Για παράδειγμα, η P1 στέλνει στην ENC1 μέσω του <code>edge[0]-&gt;left</code> και διαβάζει από την ENC1 μέσω του <code>edge[0]-&gt;right</code>.</p>
+<p>Κάθε mailbox (<code>struct mail</code>) χωράει ένα μήνυμα και έχει τρεις σημαφόρους:</p>
+<ul>
+  <li><code>empty</code> (αρχική τιμή 1): υπάρχει ελεύθερος χώρος για νέο μήνυμα,</li>
+  <li><code>full</code> (αρχική τιμή 0): υπάρχει μήνυμα για ανάγνωση,</li>
+  <li><code>mutex</code> (αρχική τιμή 1): αμοιβαίος αποκλεισμός κατά την αντιγραφή.</li>
+</ul>
+<p>Είναι το πρόβλημα παραγωγού–καταναλωτή με buffer ενός μηνύματος. Η αποστολή (<code>mailbox_send</code>) κάνει wait(empty), wait(mutex), αντιγράφει το μήνυμα, post(mutex), post(full), και η λήψη (<code>mailbox_read</code>) κάνει το αντίστροφο. Οι σημαφόροι βρίσκονται μέσα στη διαμοιραζόμενη μνήμη και αρχικοποιούνται με <code>sem_init(&amp;sem, 1, τιμή)</code>, ώστε να μοιράζονται ανάμεσα σε διεργασίες. Έτσι κάθε αναμονή, για νέο μήνυμα ή για ελεύθερο χώρο, γίνεται με αναστολή σε σημαφόρο και δεν υπάρχει busy-waiting.</p>
+<p>Ένα μήνυμα (<code>struct message</code>) έχει τύπο (DATA, ACK, NACK ή TERM), μήκος και κείμενο έως 256 bytes μαζί με το checksum.</p>
+<p>Υπάρχει και μια πέμπτη, μικρή διαμοιραζόμενη μνήμη (<code>/settings</code>), όπου το <code>start</code> γράφει τα p και N. Το <code>proc</code> παίρνει ως παράμετρο μόνο το 1 ή το 2, οπότε διαβάζει το N από εκεί. Στα ονόματα των διαμοιραζόμενων μνημών προστίθεται το uid του χρήστη (π.χ. <code>/p1_enc1_1000</code>), ώστε να μη συγκρούονται με άλλους χρήστες στο ίδιο μηχάνημα.</p>
+
+<h2>5. Οι διεργασίες</h2>
+<p><span class="term">start</span> — Ελέγχει τις παραμέτρους, δημιουργεί τις διαμοιραζόμενες μνήμες και τα mailboxes και με <code>fork()</code> δημιουργεί τις ENC1, CHAN και ENC2. Μετά περιμένει να τερματίσουν (<code>waitpid</code>) και αποδεσμεύει τις δομές IPC (<code>sem_destroy</code>, <code>munmap</code>, <code>shm_unlink</code>).</p>
+<p><span class="term">ENC1 / ENC2</span> — Δύο threads:</p>
+<ul>
+  <li><b>outgoing:</b> παίρνει μήνυμα από την P, προσθέτει το checksum και το στέλνει στη CHAN (το TERM το προωθεί όπως είναι).</li>
+  <li><b>incoming:</b> παίρνει μήνυμα από τη CHAN. Αν είναι DATA, ελέγχει το checksum· αν είναι σωστό, αφαιρεί το checksum, δίνει το κείμενο στην P και στέλνει ACK στον αποστολέα, αλλιώς στέλνει NACK. Τα ACK, NACK και TERM τα προωθεί στην P.</li>
+</ul>
+<p><span class="term">CHAN</span> — Δύο threads, ένα για κάθε κατεύθυνση. Σε κάθε μήνυμα DATA αντικαθιστά κάθε χαρακτήρα (και του checksum), με πιθανότητα p, με έναν διαφορετικό τυχαίο εκτυπώσιμο χαρακτήρα. Τα ACK, NACK και TERM περνούν χωρίς αλλαγή.</p>
+<p><span class="term">P1 / P2</span> — Δύο threads:</p>
+<ul>
+  <li><b>sender:</b> διαβάζει γραμμές από το τερματικό, στέλνει το μήνυμα και περιμένει ACK ή NACK.</li>
+  <li><b>receiver:</b> διαβάζει από την ENC. Τα DATA τα εμφανίζει στον χρήστη και τα ACK/NACK τα δίνει στον sender (δεν εμφανίζονται στον χρήστη).</li>
+</ul>
+
+<h2>6. Checksum (FNV-1a)</h2>
+<p>Ως συνάρτηση κατακερματισμού χρησιμοποιείται η FNV-1a των 32 bit:</p>
+<pre><code>hash = 2166136261
+για κάθε byte του κειμένου:
+    hash = hash XOR byte
+    hash = hash × 16777619</code></pre>
+<p>Η ENC γράφει το hash ως 8 δεκαεξαδικά ψηφία στο τέλος του κειμένου, μετά από το διαχωριστικό <code>|</code>. Για παράδειγμα, το κείμενο <code>hello</code> στέλνεται ως <code>hello|4f9f2cab</code>. Η ENC του παραλήπτη υπολογίζει ξανά το hash του κειμένου και το συγκρίνει με τα 8 ψηφία που έλαβε. Το <code>|</code> αναζητείται στη σταθερή θέση του (9 χαρακτήρες πριν από το τέλος) και όχι ως το πρώτο <code>|</code> του μηνύματος, γιατί ο χρήστης μπορεί να έχει γράψει <code>|</code> μέσα στο κείμενο.</p>
+<p>Η FNV-1a επιλέχθηκε γιατί είναι απλή και γρήγορη (ένα XOR και ένας πολλαπλασιασμός ανά byte) και κάθε byte επηρεάζει το τελικό αποτέλεσμα, οπότε αυτό αλλάζει ακόμα κι αν απλώς αλλάξει η σειρά των γραμμάτων. Η πιθανότητα ένα αλλοιωμένο μήνυμα να έχει κατά τύχη το ίδιο hash είναι περίπου 1 στα 2<sup>32</sup>.</p>
+
+<h2>7. ACK / NACK και επαναμετάδοση</h2>
+<p>Ο sender κρατά αντίγραφο του τελευταίου μηνύματος και δεν στέλνει νέο μέχρι να πάρει απάντηση. Όταν φτάσει ACK ή NACK, ο receiver γράφει τον τύπο του σε μια κοινή δομή των δύο threads (<code>struct proc_context</code>, προστατεύεται με mutex) και κάνει <code>sem_post</code> στον σημαφόρο <code>response_ready</code>, όπου περιμένει ο sender με <code>sem_wait</code>.</p>
+<ul>
+  <li><b>ACK:</b> το μήνυμα παραδόθηκε και ο χρήστης μπορεί να γράψει το επόμενο.</li>
+  <li><b>NACK:</b> το ίδιο μήνυμα στέλνεται ξανά.</li>
+</ul>
+<p>Γίνονται έως N αποστολές συνολικά (μαζί με την πρώτη). Αν και οι N απαντηθούν με NACK, ο χρήστης ενημερώνεται ότι το μήνυμα δεν παραδόθηκε. Το μέγιστο μήκος ενός μηνύματος είναι 246 χαρακτήρες (256 μείον το <code>|</code>, τα 8 ψηφία του checksum και το <code>\0</code>)· μεγαλύτερες γραμμές απορρίπτονται.</p>
+
+<h2>8. Τερματισμός (TERM)</h2>
+<p>Όταν ο χρήστης γράψει <code>TERM</code> (ή πατήσει Ctrl-D), η P στέλνει ένα μήνυμα TERM. Αυτό περνά από ENC → CHAN → ENC → άλλη P, και κάθε thread που το προωθεί τερματίζει. Τα threads της αντίθετης κατεύθυνσης όμως περιμένουν ακόμα μηνύματα. Γι' αυτό η P που λαμβάνει το TERM στέλνει ένα TERM πίσω, προς την αντίθετη κατεύθυνση, ώστε να τερματίσουν κι αυτά.</p>
+<p>Η P που λαμβάνει το TERM μπορεί εκείνη τη στιγμή να περιμένει είσοδο από τον χρήστη. Γι' αυτό το thread που διαβάζει από το τερματικό ακυρώνεται με <code>pthread_cancel</code>. Η ανάγνωση γίνεται με <code>read()</code>, που είναι σημείο ακύρωσης (cancellation point)· η <code>fgets</code> δεν είναι σε όλα τα συστήματα.</p>
+<p>Όταν τερματίσουν οι ENC1, CHAN και ENC2, το <code>start</code> αποδεσμεύει όλους τους σημαφόρους και τις διαμοιραζόμενες μνήμες.</p>
+
+<h2>9. Δυσκολίες και λύσεις</h2>
+<ol class="problems">
+  <li><b>Συνάρτηση κατακερματισμού.</b> Η πρώτη ιδέα ήταν να προστίθενται οι ASCII κωδικοί των χαρακτήρων. Όμως το <code>abc</code> και το <code>cba</code> δίνουν το ίδιο άθροισμα (294), οπότε αν δύο γράμματα αλλάξουν θέση το λάθος δεν εντοπίζεται. Λύση: η FNV-1a, όπου μετράει και η σειρά των χαρακτήρων.</li>
+  <li><b>Από πού έρχεται και πού πηγαίνει ένα μήνυμα.</b> Η πρώτη ιδέα ήταν να γράφεται μέσα στο μήνυμα ο αποστολέας και ο παραλήπτης με enum (<code>where_to</code>, <code>from_who</code>). Τελικά δεν χρειάστηκε: κάθε κατεύθυνση έχει το δικό της mailbox, οπότε η κατεύθυνση φαίνεται από το mailbox στο οποίο βρίσκεται το μήνυμα.</li>
+  <li><b>Πολλά δεδομένα σε ένα thread.</b> Η <code>pthread_create</code> δίνει στο thread ένα μόνο όρισμα (<code>void *</code>), αλλά η CHAN χρειάζεται τα edges και την πιθανότητα p. Λύση: η δομή <code>struct thread_information</code>, που περιέχει και τα δύο.</li>
+  <li><b>Τα ονόματα left και right.</b> Τα mailboxes κάθε ακμής ονομάστηκαν <code>left</code> και <code>right</code>, αλλά δεν ήταν πάντα εύκολο να θυμάται κανείς ποιο πηγαίνει προς τα πού. Λύση: το Σχήμα 1, που δείχνει κάθε mailbox και την κατεύθυνσή του και χρησιμοποιήθηκε ως οδηγός στον κώδικα.</li>
+  <li><b>Επικοινωνία των threads της P.</b> Τα ACK/NACK τα λαμβάνει ο receiver, αλλά τα χρειάζεται ο sender. Λύση: η κοινή δομή <code>struct proc_context</code> με τον σημαφόρο <code>response_ready</code> και ένα mutex (ενότητα 7). Οι ENC και CHAN δεν χρειάζονται κάτι τέτοιο, γιατί τα δύο threads τους είναι ανεξάρτητα.</li>
+  <li><b>Τερματισμός.</b> Το TERM περνούσε μόνο προς τη μία κατεύθυνση, οπότε τα threads της άλλης κατεύθυνσης έμεναν να περιμένουν και οι διεργασίες δεν τερμάτιζαν. Λύση: η P που λαμβάνει το TERM το στέλνει πίσω (ενότητα 8).</li>
+</ol>
+
+</body>
+</html>
